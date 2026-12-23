@@ -208,3 +208,165 @@ Owner decisions required:
 6. Decide whether to implement or remove `BREAKOUT_MOMENTUM`.
 7. Decide whether billing downgrades should stop bots immediately or gracefully.
 8. Decide whether worker should be separate from web process.
+
+## 7. Research-only shadow runner (implemented separately)
+
+### Purpose and safety
+A separate, manually invoked shadow runner now exists at
+`backend/research/shadow_runner.py` with a public-only adapter at
+`backend/research/kucoin_public.py`. It is research-only and is NOT imported
+by `backend/server.py`, FastAPI lifespan, Docker/Compose startup, or
+`backend/worker/bot_worker.py`. It never places or cancels orders and never
+uses account, balance, billing, or private trading endpoints. It has no Mongo
+dependency and uses no API keys, secrets, `.env` contents, or personal data.
+
+### Official KuCoin documentation check
+Checked on 2026-12-23 against KuCoin's official REST documentation at
+`https://www.kucoin.com/docs-new/rest/spot-trading/market-data/get-klines`
+and the related level-1 order book documentation. The endpoint and parameter
+shapes above are documented, but the reviewed static documentation did not
+conclusively establish response ordering or timestamp semantics for candles.
+Runtime observations (newest-first rows) are therefore not treated as
+verified documentation. The runner remains fail-closed: raw rows are preserved,
+and non-chronological or ambiguous input causes abstention rather than
+normalization.
+
+- Candles: `GET https://api.kucoin.com/api/v1/market/candles` with
+  `symbol` (e.g. `BTC-USDT`) and `type` (official interval string such as
+  `5min`). Response is `{"code":"200000","data":[[openTime, open, close,
+  high, low, volume, turnover], ...]}`. Ordering: not conclusively documented.
+  Timestamps: epoch seconds in observed responses, but not treated as a
+  verified guarantee.
+- Reference price: `GET https://api.kucoin.com/api/v1/market/orderbook/level1`
+  with `symbol`; the `price` field is used as the public reference price.
+Both endpoints are public and require no authentication. The adapter does not
+sign requests and performs no sorting/repair.
+
+### Invocation
+Capture-only (no strategy evaluation, no ticker):
+```
+PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m backend.research.shadow_runner \
+  --capture-only --symbol BTC-USDT --interval 5min --cycles 1 --candle-limit 100
+```
+Strategy-evaluation mode (requires pandas/ta and an explicitly verified timestamp unit):
+```
+PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m backend.research.shadow_runner \
+  --symbol BTC-USDT --interval 5min --timestamp-unit seconds --cycles 1
+```
+One mocked/local test cycle:
+```
+PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m unittest tests.test_shadow_runner
+```
+Manual bounded shadow session (after code and KuCoin doc review):
+```
+PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m backend.research.shadow_runner \
+  --symbol BTC-USDT --interval 5min --cycles 1 --candle-limit 100
+```
+Repeated polling requires an explicit option, e.g. `--cycles 5
+--poll-interval-seconds 300`. No cron or continuous daemon is installed.
+
+### Configuration and strategies
+- Default symbol is `BTC-USDT` but is explicitly configurable via `--symbol`.
+  No scanner or dynamic symbol selection is enabled.
+- Interval must be one of the verified KuCoin values (`1min`, `3min`,
+  `5min`, `15min`, `30min`, `1hour`, `2hour`, `4hour`, `6hour`, `8hour`,
+  `12hour`, `1day`, `1week`). Aliases such as `5m` are rejected; no silent
+  timeframe conversion occurs.
+- Strategy parameters are configurable via `--params-file` (JSON). Timeframe
+  fields must equal the configured interval.
+- Included strategies: `rsi_scalping`, `grid_trading`, `bollinger_bands`,
+  `ma_crossover`. Each runs in an independent instance with isolated virtual
+  position state.
+- Excluded: `BREAKOUT_MOMENTUM` remains declared but unimplemented and is
+  not evaluated.
+
+### Data quality and forming-candle policy
+- Raw candle order is preserved; the runner never silently sorts, drops, or
+  repairs input before recording. Because official ordering is not
+  conclusively documented, the runner does not normalize newest-first rows.
+  Data quality classification treats non-increasing received order as
+  `reordered`, which causes abstention. A separate strategy-input copy is
+  created only after validation; in the current fail-closed mode it is a copy
+  of the validated raw rows, and `normalized` is recorded as false.
+- A bar is marked complete only when its full interval has elapsed by fetch
+  time. If the latest bar is incomplete (forming), the runner abstains from
+  strategy evaluation.
+- Abstention also occurs for API failures, empty/malformed/non-numeric rows,
+  duplicate timestamps, gaps, stale data, insufficient history, reference
+  price failure, or manifest construction failure. Abstained cycles still
+  produce shadow decision records.
+- Virtual positions are hypothetical only: created only from a shadow BUY
+  signal, closed only from a shadow SELL signal, with an assumed entry
+  reference price and hypothetical P&L. No exchange order is created and no
+  account position is used.
+
+### Storage, privacy, and retention
+- Decisions are appended as JSON Lines to
+  `backend/research/data/shadow_decisions.jsonl` by default (configurable via
+  `--storage-path`). This path is gitignored.
+- Records contain no email, account ID, API key, order ID, or personal data.
+  `bot_ref` is null.
+- Each decision references the full immutable candle window via
+  `CandleWindowManifest`, not only the latest candle.
+- File rotation occurs when the sink exceeds `--max-file-bytes` (default 10
+  MiB); the old file is renamed with a timestamp. Operators may inspect or
+  remove files under `backend/research/data/` directly; they are disposable
+  research artifacts.
+- Failed fetches and abstentions are recorded without secrets or raw request
+  headers.
+
+### Test execution status (this follow-up)
+Commands run:
+```
+PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m unittest tests.test_decision_logging tests.test_exit_replay tests.test_order_states
+PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m unittest tests.test_shadow_runner
+```
+Observed: existing research suites `Ran 87 tests ... OK`; shadow suite
+`Ran 22 tests ... OK (skipped=18)` because pandas/ta are unavailable in this
+environment. The 18 skipped tests are strategy-dependent and were not claimed
+as passed. Pure checks, sink checks, interval checks, and abstention/ordering
+logic that do not require strategy imports passed.
+
+### Limitations
+- Shadow signals are not orders, fills, realized P&L, or evidence of an edge.
+- This does not validate execution quality, profitability, slippage, fees, or
+  live risk controls.
+- Candle ordering/forming-bar semantics are recorded as observed; live runs
+  may abstain until the owner approves a documented normalization policy.
+- Strategy state persistence across process restarts is not implied; a new
+  process starts a new session ID. Reconstructing state from shadow records
+  must be explicit and is not performed automatically.
+
+### Durable candle reconstruction
+- Each cycle appends a `candle_window` JSONL record containing the exact raw
+  candle rows (original order), raw content hashes, strategy-input rows,
+  identity flag, manifest hash, timestamp-unit interpretation, and completeness.
+- Each decision record also carries `raw_candle_rows` and
+  `strategy_input_rows`, plus its `CandleWindowManifest`.
+- A later replay can reconstruct the exact raw rows and strategy inputs from
+  the JSONL records without relying on in-memory objects. If data is missing,
+  reconstruction fails closed.
+
+### Grid configuration
+- Grid no longer constructs with `None` bounds. Explicit `lower_price` and
+  `upper_price` are required, along with positive integer `grid_levels`.
+- Missing or invalid grid configuration disables only the grid strategy and
+  records a configuration abstention; other valid strategies can still run.
+- No default grid bounds are invented.
+
+### Timestamp semantics
+- Official KuCoin documentation reviewed on 2026-12-23 did not conclusively
+  establish timestamp units or completeness semantics.
+- `timestamp_unit` must be explicitly set to `seconds` or `milliseconds`;
+  the default `unverified` makes numeric timestamps ambiguous and causes
+  abstention. Seconds/milliseconds heuristics are not treated as exchange
+  contracts.
+- Raw timestamp values are preserved in raw candle rows. Forming/completed-bar
+  handling is only applied under an explicitly verified interpretation.
+
+### Tests added
+- `tests/test_shadow_runner.py` covers independent strategy evaluation,
+  exact candle/reference-price recording, abstentions, isolation, session reset,
+  durable raw/strategy-input reconstruction, grid configuration, timestamp
+  semantics, and absence of order calls/credentials. Tests use fake public-data
+  clients and synthetic fixtures only.
