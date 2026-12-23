@@ -149,6 +149,8 @@ def _row_to_candle(row, symbol, interval, receive_time, source, interval_sec, no
     h = _to_float(row[3], "high")
     l = _to_float(row[4], "low")
     v = _to_float(row[5], "volume")
+    if not all(math.isfinite(x) for x in (o, c, h, l, v)):
+        raise ValueError("non-finite OHLCV value")
     turnover_raw = row[6]
     turnover = None if turnover_raw is None else _to_float(turnover_raw, "turnover")
     period_end = open_time.timestamp() + interval_sec
@@ -177,18 +179,50 @@ def _convert_rows(rows, symbol, interval, receive_time, source, interval_sec, no
     if len(rows) == 0:
         return None, None, "empty candle list"
     raw_rows = []
-    candles = []
-    for idx, row in enumerate(rows):
+    for row in rows:
         try:
             raw_rows.append(list(row))
         except Exception:
             raw_rows.append(row)
+    candles = []
+    for idx, row in enumerate(rows):
         try:
             candle = _row_to_candle(row, symbol, interval, receive_time, source, interval_sec, now, timestamp_unit)
         except (TypeError, ValueError) as exc:
             return None, raw_rows, f"malformed candle row at index {idx}: {exc}"
         candles.append(candle)
     return candles, raw_rows, None
+
+
+def _raw_monotonic_order(candles):
+    if len(candles) < 2:
+        return "ascending"
+    ascending = all(candles[i].open_time < candles[i + 1].open_time for i in range(len(candles) - 1))
+    descending = all(candles[i].open_time > candles[i + 1].open_time for i in range(len(candles) - 1))
+    if ascending:
+        return "ascending"
+    if descending:
+        return "descending"
+    return None
+
+
+def _raw_gap_count(candles, interval_seconds):
+    count = 0
+    for i in range(len(candles) - 1):
+        delta = abs((candles[i + 1].open_time - candles[i].open_time).total_seconds())
+        if abs(delta - interval_seconds) > max(1, interval_seconds * 0.1):
+            count += 1
+    return count
+
+
+def _newest_candle_index(candles):
+    if not candles:
+        return None
+    best = 0
+    for i in range(1, len(candles)):
+        if candles[i].open_time > candles[best].open_time:
+            best = i
+    return best
 
 
 @dataclass
@@ -367,7 +401,7 @@ class ShadowRunner:
                 "record_type": "shadow_capture",
                 "session_id": self.session_id,
                 "cycle_id": cycle_id,
-                "cycle_index": self._cycle_count + 1,
+                "cycle_index": self._cycle_count,
                 "cycle_start": cycle_start.isoformat(),
                 "fetch_start": fetch_start.isoformat(),
                 "receive_time": receive_time.isoformat(),
@@ -381,7 +415,6 @@ class ShadowRunner:
                 "strategies_evaluated": False,
                 "not_orders": True,
             }
-            self._cycle_count += 1
             self.sink.append(capture_record)
             return {
                 "session_id": self.session_id,
@@ -443,18 +476,30 @@ class ShadowRunner:
 
         abstain = False
         abstain_reasons = []
+        raw_order = None
+        validation_error = None
         if fetch_error:
             abstain = True
             abstain_reasons.append(fetch_error)
         if candles is None:
             abstain = True
             abstain_reasons.append("no candles available")
-        if data_quality.state != DataState.OK:
-            abstain = True
-            abstain_reasons.append(f"data quality {data_quality.state.value}")
-        if candles is not None and (not candles or not candles[-1].complete):
-            abstain = True
-            abstain_reasons.append("latest candle not complete (forming bar)")
+        if candles is not None:
+            if any(c.is_malformed() for c in candles):
+                validation_error = "malformed OHLCV values"
+            raw_order = _raw_monotonic_order(candles)
+            if raw_order is None:
+                validation_error = "mixed or duplicate timestamp order"
+            gaps = _raw_gap_count(candles, self.interval_seconds) if raw_order is not None else 0
+            if gaps > 0:
+                validation_error = "inconsistent interval spacing (gaps)"
+            if validation_error:
+                abstain = True
+                abstain_reasons.append(validation_error)
+        if data_quality.state != DataState.OK and candles is not None:
+            # Data quality is evaluated on the normalized strategy window below;
+            # raw validation errors are already recorded above.
+            pass
         if reference_price is None:
             abstain = True
             abstain_reasons.append("reference price unavailable")
@@ -462,27 +507,83 @@ class ShadowRunner:
             abstain = True
             abstain_reasons.append(ticker_error)
 
+        # Normalize only after strict raw validation. A separate copy is used;
+        # raw rows/candles are never overwritten.
+        normalized_candles = []
+        normalized_rows = []
+        normalized = False
+        normalization_reasons = []
+        newest_index = _newest_candle_index(candles) if candles else None
+        forming_excluded = False
+        if candles is not None and raw_order is not None and not validation_error:
+            if newest_index is not None and not candles[newest_index].complete:
+                forming_excluded = True
+                normalization_reasons.append("newest forming candle excluded from strategy input")
+            selected_indices = [
+                i for i in range(len(candles))
+                if not (forming_excluded and i == newest_index)
+            ]
+            if raw_order == "descending":
+                selected_indices = list(reversed(selected_indices))
+                normalized = True
+                normalization_reasons.append("strictly descending raw window reversed to chronological order")
+            if forming_excluded:
+                normalized = True
+            if not selected_indices:
+                abstain = True
+                abstain_reasons.append("no strategy input after forming-candle exclusion")
+            else:
+                normalized_candles = [candles[i] for i in selected_indices]
+                normalized_rows = [raw_rows[i] for i in selected_indices]
+
+        # Data quality on the actual strategy input window.
+        if abstain or not normalized_candles:
+            data_quality = classify_data_quality(
+                None if abstain else (normalized_candles or None),
+                now=self.clock(),
+                interval_seconds=self.interval_seconds,
+                expected_min_candles=self._expected_min_candles(),
+            )
+        else:
+            data_quality = classify_data_quality(
+                normalized_candles,
+                now=self.clock(),
+                interval_seconds=self.interval_seconds,
+                expected_min_candles=self._expected_min_candles(),
+            )
+        if not abstain and data_quality.state != DataState.OK:
+            abstain = True
+            abstain_reasons.append(f"data quality {data_quality.state.value}")
+
         manifest = None
-        if candles:
+        if not abstain and normalized_candles:
             try:
                 manifest = CandleWindowManifest(
                     symbol=self.config.symbol,
                     interval=self.config.interval,
-                    start_open_time=candles[0].open_time,
-                    end_open_time=candles[-1].open_time,
-                    candle_hashes=tuple(c.content_hash for c in candles),
-                    open_times=tuple(c.open_time for c in candles),
-                    latest_candle_complete=bool(candles[-1].complete),
+                    start_open_time=normalized_candles[0].open_time,
+                    end_open_time=normalized_candles[-1].open_time,
+                    candle_hashes=tuple(c.content_hash for c in normalized_candles),
+                    open_times=tuple(c.open_time for c in normalized_candles),
+                    latest_candle_complete=bool(normalized_candles[-1].complete),
                 )
             except Exception as exc:
                 abstain = True
                 abstain_reasons.append(f"manifest build failed: {exc}")
                 manifest = None
 
+        normalization_reason = "; ".join(normalization_reasons) if normalization_reasons else "none; raw window already chronological and complete"
+
+        raw_newest_index = _newest_candle_index(candles) if candles else None
+        raw_newest_candle = candles[raw_newest_index] if (candles and raw_newest_index is not None) else None
+        strategy_last_candle = normalized_candles[-1] if normalized_candles else None
+        strategy_first_candle = normalized_candles[0] if normalized_candles else None
+        decision_candle_open_time = strategy_last_candle.open_time if strategy_last_candle else None
+        raw_newest_raw_timestamp = raw_rows[raw_newest_index][0] if (raw_rows and raw_newest_index is not None and raw_newest_index < len(raw_rows)) else None
+        strategy_last_raw_timestamp = normalized_rows[-1][0] if normalized_rows else None
+
         decision_time = self.clock()
-        strategy_rows = None
-        if not abstain and raw_rows is not None:
-            strategy_rows = [list(r) for r in raw_rows]
+        strategy_rows = [list(r) for r in normalized_rows] if (not abstain and normalized_rows) else None
         decisions = []
 
         # Persist the exact raw and strategy-input windows durably.
@@ -496,13 +597,22 @@ class ShadowRunner:
             "raw_candle_rows": raw_rows if raw_rows is not None else [],
             "raw_candle_count": len(raw_rows) if raw_rows else 0,
             "raw_candle_hashes": [c.content_hash for c in candles] if candles else [],
+            "raw_order": raw_order,
+            "normalized": normalized,
+            "normalization_reason": normalization_reason,
+            "forming_candle_excluded": forming_excluded,
+            "raw_newest_open_time": raw_newest_raw_timestamp,
+            "raw_newest_complete": bool(raw_newest_candle.complete) if raw_newest_candle else None,
+            "strategy_window_first_open_time": normalized_rows[0][0] if normalized_rows else None,
+            "strategy_window_last_open_time": strategy_last_raw_timestamp,
+            "strategy_window_latest_complete": bool(strategy_last_candle.complete) if strategy_last_candle else None,
+            "strategy_input_hashes": [c.content_hash for c in normalized_candles] if normalized_candles else [],
             "strategy_input_rows": strategy_rows if strategy_rows is not None else [],
             "strategy_input_count": len(strategy_rows) if strategy_rows else 0,
+            "strategy_input_is_raw_copy": strategy_rows is not None and strategy_rows == (raw_rows or []),
             "strategy_input_identical_to_raw": strategy_rows is not None and strategy_rows == (raw_rows or []),
-            "normalized": False,
-            "normalization": "none; raw order preserved; no sorting or repair performed",
+            "normalization": normalization_reason,
             "manifest_hash": manifest.manifest_hash if manifest else None,
-            "latest_candle_complete": bool(candles[-1].complete) if candles else None,
         }
         self.sink.append(window_record)
 
@@ -520,7 +630,7 @@ class ShadowRunner:
             strategy_abstained = abstain or bool(config_error)
 
             if strategy_abstained:
-                signal = {"action": "hold", "reason": "shadow_abstention: " + "; ".join(abstain_reasons)}
+                signal = {"action": "hold", "reason": "shadow_abstention: " + "; ".join(strategy_abstain_reasons)}
                 action = SignalAction.HOLD
             else:
                 try:
@@ -583,12 +693,21 @@ class ShadowRunner:
                 "raw_candle_rows": raw_rows if raw_rows is not None else [],
                 "strategy_input_rows": strategy_rows if strategy_rows is not None else [],
                 "raw_preserved": True,
+                "raw_order": raw_order,
+                "normalized": normalized,
+                "normalization_reason": normalization_reason,
+                "forming_candle_excluded": forming_excluded,
+                "newest_candle_index": newest_index,
+                "raw_newest_open_time": raw_newest_raw_timestamp,
+                "raw_newest_complete": bool(raw_newest_candle.complete) if raw_newest_candle else None,
+                "strategy_window_first_open_time": normalized_rows[0][0] if normalized_rows else None,
+                "strategy_window_last_open_time": strategy_last_raw_timestamp,
+                "strategy_window_latest_complete": bool(strategy_last_candle.complete) if strategy_last_candle else None,
+                "strategy_input_hashes": [c.content_hash for c in normalized_candles] if normalized_candles else [],
                 "raw_first_open_time": raw_rows[0][0] if raw_rows else None,
                 "raw_last_open_time": raw_rows[-1][0] if raw_rows else None,
                 "strategy_input_count": len(strategy_rows) if strategy_rows else 0,
-                "strategy_input_is_raw_copy": strategy_rows is not None,
-                "normalized": False,
-                "normalization_reason": "ordering not conclusively documented; no sorting/repair performed",
+                "strategy_input_is_raw_copy": strategy_rows is not None and strategy_rows == (raw_rows or []),
                 "raw_candle_hashes": [c.content_hash for c in candles] if candles else [],
                 "reference_price": reference_price,
                 "fetch_error": fetch_error,
@@ -602,7 +721,7 @@ class ShadowRunner:
                 decision_id=str(uuid.uuid4()),
                 decision_time=decision_time,
                 data_receive_time=receive_time,
-                candle_open_time=candles[-1].open_time if candles else None,
+                candle_open_time=decision_candle_open_time,
                 symbol=self.config.symbol,
                 interval=self.config.interval,
                 strategy=name,
@@ -623,6 +742,12 @@ class ShadowRunner:
             record["session_id"] = self.session_id
             record["cycle_id"] = cycle_id
             record["raw_candle_rows"] = raw_rows if raw_rows is not None else []
+            record["raw_order"] = raw_order
+            record["raw_newest_open_time"] = raw_newest_raw_timestamp
+            record["raw_newest_complete"] = bool(raw_newest_candle.complete) if raw_newest_candle else None
+            record["strategy_window_last_open_time"] = strategy_last_raw_timestamp
+            record["normalized"] = normalized
+            record["normalization_reason"] = normalization_reason
             record["strategy_input_rows"] = strategy_rows if strategy_rows is not None else []
             record["candle_window_record"] = "candle_window"
             self.sink.append(record)

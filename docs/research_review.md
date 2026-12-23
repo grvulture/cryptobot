@@ -227,9 +227,11 @@ and the related level-1 order book documentation. The endpoint and parameter
 shapes above are documented, but the reviewed static documentation did not
 conclusively establish response ordering or timestamp semantics for candles.
 Runtime observations (newest-first rows) are therefore not treated as
-verified documentation. The runner remains fail-closed: raw rows are preserved,
-and non-chronological or ambiguous input causes abstention rather than
-normalization.
+verified documentation. The runner preserves raw rows. In strategy mode it may normalize a strictly
+monotonic, unique, gap-checked descending window into a separate
+chronological copy; mixed, duplicate, gappy, malformed, or ambiguous input
+abstains. Descending handling is supported from the owner's repeated observed
+captures and explicit validation, not from an official KuCoin guarantee.
 
 - Candles: `GET https://api.kucoin.com/api/v1/market/candles` with
   `symbol` (e.g. `BTC-USDT`) and `type` (official interval string such as
@@ -281,16 +283,41 @@ Repeated polling requires an explicit option, e.g. `--cycles 5
   not evaluated.
 
 ### Data quality and forming-candle policy
-- Raw candle order is preserved; the runner never silently sorts, drops, or
-  repairs input before recording. Because official ordering is not
-  conclusively documented, the runner does not normalize newest-first rows.
-  Data quality classification treats non-increasing received order as
-  `reordered`, which causes abstention. A separate strategy-input copy is
-  created only after validation; in the current fail-closed mode it is a copy
-  of the validated raw rows, and `normalized` is recorded as false.
+- Raw candle order is preserved; the runner never overwrites the raw
+  response. In strategy mode, a separate copy may be normalized after strict
+  validation:
+  * strictly descending, otherwise valid windows are reversed into
+    chronological order;
+  * strictly ascending, otherwise valid windows are copied unchanged;
+  * mixed, duplicate, gappy, malformed, or ambiguous windows abstain and are
+    not sorted into apparent validity.
+  The newest candle is identified by timestamp, not array index. If it is not
+  complete, it is retained in raw storage but excluded from strategy input.
+  `raw_order`, `normalized`, and `normalization_reason` are recorded.
+  `strategy_input_is_raw_copy` is true only when the strategy-input sequence
+  exactly equals the raw sequence in values and order; it is false after
+  reversal or candle exclusion. Capture-only records omit this field because
+  there is no strategy input.
+  Raw and strategy-window metadata are deliberately separate:
+  - `raw_first_open_time` / `raw_last_open_time`: first and last rows as
+    received;
+  - `raw_newest_open_time` / `raw_newest_complete`: candle with the greatest
+    parsed timestamp and its completeness, regardless of raw array position;
+  - `strategy_window_first_open_time` / `strategy_window_last_open_time` /
+    `strategy_window_latest_complete`: first, final, and completeness of the
+    chronological window actually passed to the strategy.
+  If the raw newest candle is forming and excluded, it remains raw-newest
+  metadata only; the strategy window ends at the newest completed candle
+  actually used. The manifest's `end_open_time` and
+  `latest_candle_complete` describe that strategy window.
+  Official KuCoin documentation still does not guarantee response ordering or
+  timestamp semantics; descending handling reflects repeated user-reported
+  captures plus explicit validation, not an exchange contract.
 - A bar is marked complete only when its full interval has elapsed by fetch
-  time. If the latest bar is incomplete (forming), the runner abstains from
-  strategy evaluation.
+  time. The newest candle is identified by timestamp. If it is incomplete
+  (forming), it is retained in raw storage but excluded from the strategy
+  input; strategy evaluation can still proceed with the remaining complete
+  bars when enough history remains.
 - Abstention also occurs for API failures, empty/malformed/non-numeric rows,
   duplicate timestamps, gaps, stale data, insufficient history, reference
   price failure, or manifest construction failure. Abstained cycles still
@@ -315,24 +342,22 @@ Repeated polling requires an explicit option, e.g. `--cycles 5
 - Failed fetches and abstentions are recorded without secrets or raw request
   headers.
 
-### Test execution status (this follow-up)
+### Test execution status (Checkpoint 2 final tree)
 Commands run:
 ```
-PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m unittest tests.test_decision_logging tests.test_exit_replay tests.test_order_states
-PYTHONPATH=/home/grvulture/projects/cryptobot python3 -m unittest tests.test_shadow_runner
+PYTHONPATH=/home/grvulture/projects/cryptobot .venv/bin/python -m unittest tests.test_decision_logging tests.test_exit_replay tests.test_order_states tests.test_shadow_runner
 ```
-Observed: existing research suites `Ran 87 tests ... OK`; shadow suite
-`Ran 22 tests ... OK (skipped=18)` because pandas/ta are unavailable in this
-environment. The 18 skipped tests are strategy-dependent and were not claimed
-as passed. Pure checks, sink checks, interval checks, and abstention/ordering
-logic that do not require strategy imports passed.
+Observed: `Ran 146 tests in 0.119s ... OK` using the project virtual
+environment with pandas/ta/numpy installed. No tests were skipped in that run.
 
 ### Limitations
 - Shadow signals are not orders, fills, realized P&L, or evidence of an edge.
 - This does not validate execution quality, profitability, slippage, fees, or
   live risk controls.
-- Candle ordering/forming-bar semantics are recorded as observed; live runs
-  may abstain until the owner approves a documented normalization policy.
+- Candle ordering/forming-bar semantics are recorded as observed. Only
+  validated ascending or strictly descending windows are accepted; ambiguous,
+  mixed, duplicate, gappy, or malformed windows still abstain. KuCoin
+  documentation does not guarantee the observed order.
 - Strategy state persistence across process restarts is not implied; a new
   process starts a new session ID. Reconstructing state from shadow records
   must be explicit and is not performed automatically.

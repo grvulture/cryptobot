@@ -168,13 +168,28 @@ class TestAbstentions(unittest.TestCase):
         rows[3][3] = "bad"
         res = self._run(rows)
         self.assertTrue(res["abstained"])
+        self.assertEqual(len(res["decisions"][0].extra["raw_candle_rows"]), 10)
 
-    def test_reordered_abstains(self):
+    def test_malformed_first_row_runner_preserves_raw(self):
         rows = make_rows(10, start=1000000000)
-        rows.reverse()
+        rows[0][3] = "bad"
         res = self._run(rows)
         self.assertTrue(res["abstained"])
-        self.assertTrue(any("reordered" in r for r in res["abstention_reasons"]))
+        self.assertEqual(len(res["decisions"][0].extra["raw_candle_rows"]), 10)
+
+    def test_malformed_last_row_runner_preserves_raw(self):
+        rows = make_rows(10, start=1000000000)
+        rows[-1][3] = "bad"
+        res = self._run(rows)
+        self.assertTrue(res["abstained"])
+        self.assertEqual(len(res["decisions"][0].extra["raw_candle_rows"]), 10)
+
+    def test_mixed_order_abstains(self):
+        rows = make_rows(10, start=1000000000)
+        rows[3], rows[4] = rows[4], rows[3]
+        res = self._run(rows)
+        self.assertTrue(res["abstained"])
+        self.assertTrue(any("mixed" in r for r in res["abstention_reasons"]))
 
     def test_duplicate_timestamps_abstain(self):
         rows = make_rows(10, start=1000000000)
@@ -193,13 +208,15 @@ class TestAbstentions(unittest.TestCase):
         res = self._run(rows, fixed_clock=False)
         self.assertTrue(res["abstained"])
 
-    def test_forming_bar_abstains(self):
+    def test_forming_bar_excluded_not_abstain(self):
         now = datetime.now(timezone.utc).timestamp()
         start = int(now) - 100
         rows = make_rows(10, start=start, step=300)
         res = self._run(rows, fixed_clock=False)
-        self.assertTrue(res["abstained"])
-        self.assertTrue(any("forming" in r for r in res["abstention_reasons"]))
+        self.assertFalse(res["abstained"])
+        d = res["decisions"][0]
+        self.assertTrue(d.extra["forming_candle_excluded"])
+        self.assertEqual(len(d.extra["strategy_input_rows"]), 9)
 
     def test_insufficient_history_abstains(self):
         rows = make_rows(3, start=1000000000)
@@ -324,6 +341,7 @@ class TestGridConfiguration(unittest.TestCase):
         grid_dec = [d for d in res["decisions"] if d.strategy == "grid_trading"][0]
         rsi_dec = [d for d in res["decisions"] if d.strategy == "rsi_scalping"][0]
         self.assertTrue(grid_dec.extra["abstained"])
+        self.assertIn("strategy configuration invalid", grid_dec.reason)
         self.assertFalse(rsi_dec.extra["abstained"])
 
     def test_one_missing_bound(self):
@@ -427,6 +445,7 @@ class TestCaptureOnly(unittest.TestCase):
         runner = ShadowRunner(cfg, data_client=client)
         res = asyncio.run(runner.run_cycle())
         self.assertEqual(res["capture_record"]["raw_candle_rows"], [list(r) for r in rows])
+        self.assertNotIn("strategy_input_is_raw_copy", res["capture_record"])
         self.assertIsNone(res["capture_record"]["fetch_error"])
 
     def test_capture_only_fetch_error_recorded(self):
@@ -544,6 +563,228 @@ class TestCaptureOnlyCLI(unittest.TestCase):
             records = [json.loads(line) for line in f if line.strip()]
         self.assertEqual(records[0]["record_type"], "shadow_capture")
         self.assertEqual(records[0]["raw_candle_rows"], [list(r) for r in rows])
+
+
+class TestNormalization(unittest.TestCase):
+    def test_descending_raw_normalizes_to_ascending_strategy_copy(self):
+        rows = make_rows(6, start=1000000000)
+        desc = list(reversed(rows))
+        client = FakeClient(candles=desc, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds")
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        cfg.storage_path = os.path.join(tempfile.mkdtemp(), "norm.jsonl")
+        fixed_now = datetime.fromtimestamp(desc[-1][0] + 600, tz=timezone.utc) if False else datetime.fromtimestamp(rows[-1][0] + 600, tz=timezone.utc)
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        res = asyncio.run(runner.run_cycle())
+        self.assertFalse(res["abstained"])
+        d = res["decisions"][0]
+        self.assertEqual(d.extra["raw_candle_rows"], [list(r) for r in desc])
+        self.assertEqual(d.extra["strategy_input_rows"], [list(r) for r in rows])
+        self.assertFalse(d.extra["strategy_input_is_raw_copy"])
+        self.assertTrue(d.extra["normalized"])
+        self.assertEqual(d.extra["raw_order"], "descending")
+
+    def test_ascending_raw_remains_unchanged(self):
+        rows = make_rows(6, start=1000000000)
+        client = FakeClient(candles=rows, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds")
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        cfg.storage_path = os.path.join(tempfile.mkdtemp(), "norm.jsonl")
+        fixed_now = datetime.fromtimestamp(rows[-1][0] + 600, tz=timezone.utc)
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        res = asyncio.run(runner.run_cycle())
+        d = res["decisions"][0]
+        self.assertEqual(d.extra["raw_candle_rows"], [list(r) for r in rows])
+        self.assertEqual(d.extra["strategy_input_rows"], [list(r) for r in rows])
+        self.assertTrue(d.extra["strategy_input_is_raw_copy"])
+        self.assertFalse(d.extra["normalized"])
+        self.assertEqual(d.extra["raw_order"], "ascending")
+
+    def test_forming_newest_candle_excluded_from_strategy_input(self):
+        rows = make_rows(6, start=1000000000)
+        # last candle is forming relative to fixed_now
+        fixed_now = datetime.fromtimestamp(rows[-1][0] + 100, tz=timezone.utc)
+        client = FakeClient(candles=rows, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds")
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        cfg.storage_path = os.path.join(tempfile.mkdtemp(), "norm.jsonl")
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        res = asyncio.run(runner.run_cycle())
+        self.assertFalse(res["abstained"])
+        d = res["decisions"][0]
+        self.assertEqual(len(d.extra["raw_candle_rows"]), 6)
+        self.assertEqual(len(d.extra["strategy_input_rows"]), 5)
+        self.assertFalse(d.extra["strategy_input_is_raw_copy"])
+        self.assertTrue(d.extra["forming_candle_excluded"])
+        # raw retains last candle
+        self.assertEqual(d.extra["raw_candle_rows"][-1][0], rows[-1][0])
+        # strategy excludes last candle
+        self.assertNotIn(rows[-1], d.extra["strategy_input_rows"])
+
+    def test_completed_boundary_includes_newest_candle(self):
+        rows = make_rows(6, start=1000000000)
+        fixed_now = datetime.fromtimestamp(rows[-1][0] + 300, tz=timezone.utc)
+        client = FakeClient(candles=rows, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds")
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        cfg.storage_path = os.path.join(tempfile.mkdtemp(), "norm.jsonl")
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        res = asyncio.run(runner.run_cycle())
+        d = res["decisions"][0]
+        self.assertEqual(len(d.extra["strategy_input_rows"]), 6)
+        self.assertFalse(d.extra["forming_candle_excluded"])
+
+
+class TestCycleNumbering(unittest.TestCase):
+    def test_capture_only_two_cycles(self):
+        rows = make_rows(3, start=1000000000)
+        client = FakeClient(candles=rows, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=3, capture_only=True, cycles=2)
+        tmp = tempfile.mkdtemp()
+        cfg.storage_path = os.path.join(tmp, "cap.jsonl")
+        runner = ShadowRunner(cfg, data_client=client)
+        results = asyncio.run(runner.run_session())
+        self.assertEqual(len(results), 2)
+        with open(cfg.storage_path, encoding="utf-8") as f:
+            records = [json.loads(line) for line in f if line.strip() and json.loads(line).get("record_type") == "shadow_capture"]
+        self.assertEqual([r["cycle_index"] for r in records], [1, 2])
+        self.assertEqual([r["cycle_id"] for r in records], [r["cycle_id"] for r in results])
+
+    def test_strategy_mode_two_cycles(self):
+        rows = make_rows(6, start=1000000000)
+        client = FakeClient(candles=rows, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds", cycles=2)
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        cfg.storage_path = os.path.join(tempfile.mkdtemp(), "strat.jsonl")
+        fixed_now = datetime.fromtimestamp(rows[-1][0] + 600, tz=timezone.utc)
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        results = asyncio.run(runner.run_session())
+        self.assertEqual(len(results), 2)
+        with open(cfg.storage_path, encoding="utf-8") as f:
+            cycles = [json.loads(line) for line in f if line.strip() and json.loads(line).get("record_type") == "shadow_cycle"]
+        self.assertEqual([r["cycle_index"] for r in cycles], [1, 2])
+        for res in results:
+            self.assertEqual(len(res["decisions"]), 4)
+
+
+class TestMalformedRawPreservation(unittest.TestCase):
+    def test_malformed_first_row_preserves_all_raw_rows(self):
+        rows = make_rows(5, start=1000000000)
+        rows[0][3] = "bad"
+        candles, raw_rows, err = _convert_rows(rows, "BTC-USDT", "5min", utc("2026-01-01T00:00:00"), "kucoin_public", 300, utc("2026-01-01T00:00:00"), "seconds")
+        self.assertIsNone(candles)
+        self.assertEqual(raw_rows, [list(r) for r in rows])
+        self.assertIn("index 0", err)
+
+    def test_malformed_last_row_preserves_all_raw_rows(self):
+        rows = make_rows(5, start=1000000000)
+        rows[-1][3] = "bad"
+        candles, raw_rows, err = _convert_rows(rows, "BTC-USDT", "5min", utc("2026-01-01T00:00:00"), "kucoin_public", 300, utc("2026-01-01T00:00:00"), "seconds")
+        self.assertIsNone(candles)
+        self.assertEqual(raw_rows, [list(r) for r in rows])
+        self.assertIn(f"index {len(rows)-1}", err)
+
+
+class TestLatestCandleMetadata(unittest.TestCase):
+    def _run_desc(self, forming=False):
+        rows = make_rows(6, start=1000000000)
+        desc = list(reversed(rows))
+        if forming:
+            fixed_now = datetime.fromtimestamp(desc[0][0] + 100, tz=timezone.utc)
+        else:
+            fixed_now = datetime.fromtimestamp(desc[0][0] + 300, tz=timezone.utc)
+        client = FakeClient(candles=desc, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds")
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        cfg.storage_path = os.path.join(tempfile.mkdtemp(), "meta.jsonl")
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        res = asyncio.run(runner.run_cycle())
+        return res, desc
+
+    def test_descending_all_complete_raw_newest_and_strategy_final(self):
+        res, desc = self._run_desc(forming=False)
+        d = res["decisions"][0]
+        raw_newest_ts = desc[0][0]
+        self.assertEqual(d.extra["raw_newest_open_time"], raw_newest_ts)
+        self.assertTrue(d.extra["raw_newest_complete"])
+        self.assertEqual(d.extra["strategy_window_last_open_time"], raw_newest_ts)
+        self.assertEqual(d.candle_open_time.isoformat() if hasattr(d.candle_open_time, "isoformat") else d.candle_open_time, 
+                          datetime.fromtimestamp(raw_newest_ts, tz=timezone.utc).isoformat())
+        self.assertEqual(d.candle_window.end_open_time, datetime.fromtimestamp(raw_newest_ts, tz=timezone.utc))
+        self.assertTrue(d.candle_window.latest_candle_complete)
+
+    def test_descending_forming_newest_excluded(self):
+        res, desc = self._run_desc(forming=True)
+        d = res["decisions"][0]
+        raw_newest_ts = desc[0][0]
+        strategy_last_ts = desc[1][0]
+        self.assertEqual(d.extra["raw_newest_open_time"], raw_newest_ts)
+        self.assertFalse(d.extra["raw_newest_complete"])
+        self.assertTrue(d.extra["forming_candle_excluded"])
+        self.assertEqual(d.extra["strategy_window_last_open_time"], strategy_last_ts)
+        self.assertEqual(d.candle_open_time, datetime.fromtimestamp(strategy_last_ts, tz=timezone.utc))
+        self.assertEqual(d.candle_window.end_open_time, datetime.fromtimestamp(strategy_last_ts, tz=timezone.utc))
+        self.assertEqual(len(d.extra["raw_candle_rows"]), 6)
+        self.assertEqual(len(d.extra["strategy_input_rows"]), 5)
+
+    def test_ascending_raw_consistent(self):
+        rows = make_rows(6, start=1000000000)
+        fixed_now = datetime.fromtimestamp(rows[-1][0] + 300, tz=timezone.utc)
+        client = FakeClient(candles=rows, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds")
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        cfg.storage_path = os.path.join(tempfile.mkdtemp(), "meta.jsonl")
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        res = asyncio.run(runner.run_cycle())
+        d = res["decisions"][0]
+        self.assertEqual(d.extra["raw_newest_open_time"], rows[-1][0])
+        self.assertEqual(d.extra["strategy_window_last_open_time"], rows[-1][0])
+        self.assertEqual(d.candle_open_time, datetime.fromtimestamp(rows[-1][0], tz=timezone.utc))
+
+    def test_jsonl_distinguishes_raw_and_strategy_timestamps(self):
+        rows = make_rows(6, start=1000000000)
+        desc = list(reversed(rows))
+        fixed_now = datetime.fromtimestamp(desc[0][0] + 300, tz=timezone.utc)
+        client = FakeClient(candles=desc, ticker={"price": "100"})
+        cfg = ShadowRunnerConfig(symbol="BTC-USDT", interval="5min", candle_limit=6, timestamp_unit="seconds")
+        cfg.strategy_params["rsi_scalping"] = {"rsi_period": 2, "timeframe": "5min"}
+        cfg.strategy_params["bollinger_bands"] = {"period": 3, "timeframe": "5min"}
+        cfg.strategy_params["ma_crossover"] = {"fast_period": 2, "slow_period": 3, "timeframe": "5min"}
+        cfg.strategy_params["grid_trading"] = {"lower_price": 1.0, "upper_price": 3.0, "grid_levels": 2, "timeframe": "5min"}
+        sink_path = os.path.join(tempfile.mkdtemp(), "meta.jsonl")
+        cfg.storage_path = sink_path
+        runner = ShadowRunner(cfg, data_client=client, clock=lambda: fixed_now)
+        asyncio.run(runner.run_cycle())
+        with open(sink_path, encoding="utf-8") as f:
+            recs = [json.loads(line) for line in f if line.strip() and json.loads(line).get("decision_id")]
+        self.assertEqual(len(recs), 4)
+        for rec in recs:
+            self.assertEqual(rec["extra"]["raw_first_open_time"], desc[0][0])
+            self.assertEqual(rec["extra"]["raw_last_open_time"], desc[-1][0])
+            self.assertEqual(rec["extra"]["raw_newest_open_time"], desc[0][0])
+            self.assertEqual(rec["extra"]["strategy_window_last_open_time"], desc[0][0])
+            self.assertEqual(rec["candle_open_time"], datetime.fromtimestamp(desc[0][0], tz=timezone.utc).isoformat())
 
 
 class TestSinkNoSecrets(unittest.TestCase):
