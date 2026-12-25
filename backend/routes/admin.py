@@ -58,9 +58,13 @@ async def get_metrics(admin: User = Depends(get_admin_user)):
     db = await get_database()
     
     total_users = await db.users.count_documents({})
-    free_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.FREE.value})
+    # Legacy: "free"; current: "starter".
+    legacy_free_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.FREE.value})
+    starter_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.STARTER.value})
+    entry_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.ENTRY.value})
+    performance_only_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.PERFORMANCE_ONLY.value})
     standard_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.STANDARD.value})
-    pro_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.PRO.value})
+    professional_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.PROFESSIONAL.value})
     elite_users = await db.users.count_documents({"subscription_plan": SubscriptionPlan.ELITE.value})
     
     total_bots = await db.bots.count_documents({})
@@ -68,8 +72,9 @@ async def get_metrics(admin: User = Depends(get_admin_user)):
     
     total_trades = await db.trade_logs.count_documents({})
     
-    # Calculate MRR (Monthly Recurring Revenue)
-    mrr = (standard_users * 49) + (pro_users * 149)
+    # MRR depends on whether users are on flat or hybrid pricing (and currency).
+    # We intentionally do not attempt to infer MRR from plan tier alone.
+    mrr = None
     
     # Get recent sign ups (last 7 days)
     seven_days_ago = datetime.now(timezone.utc) - timedelta(days=7)
@@ -80,10 +85,13 @@ async def get_metrics(admin: User = Depends(get_admin_user)):
     return {
         "total_users": total_users,
         "user_breakdown": {
-            "free": free_users,
+            "free_legacy": legacy_free_users,
+            "starter": starter_users,
+            "entry": entry_users,
+            "performance_only": performance_only_users,
             "standard": standard_users,
-            "pro": pro_users,
-            "elite": elite_users
+            "professional": professional_users,
+            "elite": elite_users,
         },
         "total_bots": total_bots,
         "active_bots": active_bots,

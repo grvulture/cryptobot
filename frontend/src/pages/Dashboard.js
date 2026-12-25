@@ -4,9 +4,26 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import Navbar from '@/components/Navbar';
 import { useAuth } from '@/context/AuthContext';
-import { Plus, TrendingUp, Activity, DollarSign, Play, Square, AlertCircle } from 'lucide-react';
+import { Plus, TrendingUp, Activity, DollarSign, Play, Square, AlertCircle, ExternalLink } from 'lucide-react';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+
+const openBillingPortal = async () => {
+  try {
+    const response = await axios.post(
+      `${API}/subscription/create-billing-portal-session`,
+      { return_url: `${window.location.origin}/dashboard` },
+      { withCredentials: true }
+    );
+    const url = response?.data?.url;
+    if (!url) throw new Error('Billing portal URL not returned.');
+    window.open(url, '_blank', 'noopener,noreferrer');
+  } catch (err) {
+    console.error(err);
+    toast.error(err?.response?.data?.detail || 'Failed to open billing portal.');
+  }
+};
+
 
 const InsufficientFundsBadge = () => {
   const [open, setOpen] = useState(false);
@@ -97,10 +114,13 @@ const Dashboard = () => {
   });
 
   const SCANNER_LABELS = {
+    range_bound_low_trend: 'Range-Bound / Low-Trend',
+    volatility_contraction: 'Volatility Contraction',
     top_volume: 'Top-10 Volume',
     top_movers: 'Top-10 Movers',
-    new_listings: 'New Listings',
-    breakout_watch: 'Breakout Watchlist'
+    breakout_watch: 'Breakout Watchlist',
+    event_detection: 'Event Detection',
+    auto: 'Auto'
   };
 
   useEffect(() => {
@@ -143,9 +163,12 @@ const Dashboard = () => {
     setStats({ totalPnL, activeBots, totalTrades, winRate });
   };
 
-  const handleStartBot = async (strategy, scanner) => {
+  const handleStartBot = async (bot) => {
     try {
-      await axios.post(`${API}/bots/${strategy}/${scanner}/start`);
+      const url = bot?.id
+        ? `${API}/bots/id/${bot.id}/start`
+        : `${API}/bots/${bot.strategy}/${bot.scanner}/start`;
+      await axios.post(url);
       toast.success('Bot started successfully');
       fetchBots();
     } catch (error) {
@@ -153,9 +176,12 @@ const Dashboard = () => {
     }
   };
 
-  const handleStopBot = async (strategy, scanner) => {
+  const handleStopBot = async (bot) => {
     try {
-      await axios.post(`${API}/bots/${strategy}/${scanner}/stop`);
+      const url = bot?.id
+        ? `${API}/bots/id/${bot.id}/stop`
+        : `${API}/bots/${bot.strategy}/${bot.scanner}/stop`;
+      await axios.post(url);
       toast.success('Bot stopped successfully');
       fetchBots();
     } catch (error) {
@@ -163,14 +189,17 @@ const Dashboard = () => {
     }
   };
 
-  const handleDeleteBot = async (strategy, scanner) => {
+  const handleDeleteBot = async (bot) => {
     const confirmed = window.confirm(
       'Are you sure you want to delete this bot? This action cannot be undone.'
     );
     if (!confirmed) return;
 
     try {
-      await axios.delete(`${API}/bots/${strategy}/${scanner}`);
+      const url = bot?.id
+        ? `${API}/bots/id/${bot.id}`
+        : `${API}/bots/${bot.strategy}/${bot.scanner}`;
+      await axios.delete(url);
       toast.success('Bot deleted successfully');
       // Refresh bots list from the server so stats stay in sync
       fetchBots();
@@ -198,12 +227,17 @@ const Dashboard = () => {
 
   const getPlanLimits = () => {
     const limits = {
-      free: { maxBots: 1, strategies: 'RSI Scalping' },
-      standard: { maxBots: 3, strategies: 'RSI Scalping, Grid Trading' },
-      pro: { maxBots: 10, strategies: 'RSI Scalping, Grid Trading, Bollinger Bands' },
+      starter: { maxBots: 1, strategies: 'RSI Scalping' },
+      entry: { maxBots: 2, strategies: 'RSI Scalping, MA Crossover' },
+      performance_only: { maxBots: 2, strategies: 'RSI (conservative), MA Crossover, Breakout Momentum' },
+      standard: { maxBots: 3, strategies: 'RSI Scalping, Smart Grid (Auto)' },
+      professional: { maxBots: 10, strategies: 'RSI Scalping, Smart Grid (Auto), Bollinger Bands' },
       elite: { maxBots: 50, strategies: 'All Strategies' }
     };
-    return limits[user?.subscription_plan] || limits.free;
+    // Backwards compatibility for older stored values.
+    const plan = (user?.subscription_plan || 'starter').toLowerCase();
+    const normalized = plan === 'free' ? 'starter' : plan;
+    return limits[normalized] || limits.starter;
   };
 
   const limits = getPlanLimits();
@@ -211,6 +245,39 @@ const Dashboard = () => {
   return (
     <div className="min-h-screen bg-background" data-testid="dashboard-page">
       <Navbar />
+
+      {user?.commission_due > 0 && (
+        <div className="max-w-5xl mx-auto px-4 mt-4">
+          <div className={`rounded-xl border p-4 ${user?.commission_blocked ? 'border-red-500/40 bg-red-500/10' : 'border-amber-500/40 bg-amber-500/10'}`}>
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 mt-0.5" />
+              <div className="text-sm">
+                <div className="font-semibold">
+                  {user?.commission_blocked ? 'Commission invoice overdue' : 'Commission invoice pending'}
+                </div>
+                <div className="opacity-90">
+                  Amount due: ${Number(user.commission_due).toFixed(2)}
+                  {user?.commission_invoice_due_at ? ` • Due: ${new Date(user.commission_invoice_due_at).toLocaleDateString()}` : ''}
+                </div>
+                <div className="opacity-80 mt-1">
+                  {user?.commission_blocked
+                    ? 'Bots are paused until payment is completed.'
+                    : 'You have a 7-day grace period. After the due date, bots will be paused until payment.'}
+                </div>
+                <button
+                  type="button"
+                  onClick={openBillingPortal}
+                  className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/10 hover:border-white/20"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  Open billing portal
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="flex justify-between items-center mb-8">
@@ -224,7 +291,7 @@ const Dashboard = () => {
               Setup API Keys
             </Link>
           ) : (
-            <Link to="/bots/create" className="btn-primary flex items-center gap-2" data-testid="create-bot-btn">
+            <Link to="/bots/create" onClick={(e) => { if (user?.commission_blocked) { e.preventDefault(); toast.error("Commission invoice overdue. Bot actions are paused until payment is completed."); } }} onClick={(e) => { if (user?.commission_blocked) { e.preventDefault(); toast.error("Commission invoice overdue. Bot actions are paused until payment is completed."); } }} className="btn-primary flex items-center gap-2" data-testid="create-bot-btn">
               <Plus size={20} />
               Create Bot
             </Link>
@@ -275,13 +342,34 @@ const Dashboard = () => {
               <h3 className="text-lg font-semibold mb-1">Current Plan: <span className="text-primary uppercase">{user?.subscription_plan}</span></h3>
               <p className="text-sm text-neutral-400">{limits.strategies} available</p>
             </div>
+            <p class="text-sm text-neutral-400">
               <button
-                onClick={() => window.open('/change-plan', '_self')}
+                onClick={() => {
+                  const p = (user?.subscription_plan || 'starter').toLowerCase();
+                  const normalized = (p === 'free') ? 'starter' : p;
+                  window.location.href = (normalized === 'starter') ? '/trial-upgrade' : '/change-plan';
+                }}
                 className="btn-secondary"
                 data-testid="upgrade-plan-btn"
               >
                 Change Plan
               </button>
+              {(() => {
+                const p = (user?.subscription_plan || 'starter').toLowerCase();
+                const normalized = (p === 'free') ? 'starter' : p;
+                return normalized !== 'starter';
+              })() && (
+                <button
+                  onClick={openBillingPortal}
+                  className="btn-secondary ml-2 inline-flex items-center gap-2"
+                  data-testid="billing-portal-btn"
+                  type="button"
+                >
+                  Manage Billing <ExternalLink size={16} />
+                </button>
+              )}
+              <p class="trial-info">Start a 3‑day free trial</p>
+            </p>
           </div>
         </div>
 
@@ -310,7 +398,11 @@ const Dashboard = () => {
           ) : (
             <div className="grid grid-cols-1 gap-4">
               {bots.map((bot) => (
-                <div key={`${bot.strategy}-${bot.scanner}`} className="card" data-testid={`bot-card-${bot.strategy}-${bot.scanner}`}>
+                <div
+                  key={bot.id || `${bot.strategy}-${bot.scanner}`}
+                  className="card"
+                  data-testid={`bot-card-${bot.id || `${bot.strategy}-${bot.scanner}`}`}
+                >
                   <div className="flex items-center justify-between">
                     <div className="flex-1">
                       <div className="flex items-center gap-3 mb-2">
@@ -322,7 +414,11 @@ const Dashboard = () => {
                       </div>
                       <div className="text-sm text-neutral-400 mb-3">
                         Strategy: <span className="text-neutral-200">{bot.strategy.replace('_', ' ').toUpperCase()}</span> |
+                        Risk: <span className="text-neutral-200">{String(bot?.params?.risk_profile || 'balanced').toUpperCase()}</span> |
                         Allocation: <span className="font-mono text-neutral-200">{bot.allocation_amount} USDT</span>
+                        {bot.current_position && (
+                        <> | Current Trade: <span className="font-mono text-neutral-200">{bot.current_position.symbol}</span></>
+                        )}
                       </div>
                       <div className="grid grid-cols-3 gap-4 text-sm">
                         <div>
@@ -346,34 +442,34 @@ const Dashboard = () => {
                     <div className="flex gap-2 ml-4">
                       {bot.status === 'running' ? (
                         <button
-                          onClick={() => handleStopBot(bot.strategy, bot.scanner)}
+                          onClick={() => handleStopBot(bot)}
                           className="btn-danger flex items-center gap-2"
-                          data-testid={`stop-bot-${bot.strategy}-${bot.scanner}`}
+                          data-testid={`stop-bot-${bot.id || `${bot.strategy}-${bot.scanner}`}`}
                         >
                           <Square size={16} />
                           Stop
                         </button>
                       ) : (
                         <button
-                          onClick={() => handleStartBot(bot.strategy, bot.scanner)}
+                          onClick={() => handleStartBot(bot)}
                           className="btn-primary flex items-center gap-2"
-                          data-testid={`start-bot-${bot.strategy}-${bot.scanner}`}
+                          data-testid={`start-bot-${bot.id || `${bot.strategy}-${bot.scanner}`}`}
                         >
                           <Play size={16} />
                           Start
                         </button>
                       )}
                       <Link
-                        to={`/bots/${bot.strategy}/${bot.scanner}`}
+                        to={bot.id ? `/bots/${bot.id}` : `/bots/${bot.strategy}/${bot.scanner}`}
                         className="btn-secondary"
-                        data-testid={`view-bot-${bot.strategy}-${bot.scanner}`}
+                        data-testid={`view-bot-${bot.id || `${bot.strategy}-${bot.scanner}`}`}
                       >
                         View Details
                       </Link>
                       <button
-                        onClick={() => handleDeleteBot(bot.strategy, bot.scanner)}
+                        onClick={() => handleDeleteBot(bot)}
                         className="btn-secondary btn-warning"
-                        data-testid={`delete-bot-${bot.strategy}-${bot.scanner}`}
+                        data-testid={`delete-bot-${bot.id || `${bot.strategy}-${bot.scanner}`}`}
                       >
                         Delete Bot
                       </button>

@@ -42,7 +42,7 @@ const LearnMorePage = () => {
                 </p>
               </div>
               <div className="card">
-                <h3 className="text-lg font-outfit font-semibold mb-1">Grid Trading</h3>
+                <h3 className="text-lg font-outfit font-semibold mb-1">Smart Grid (Auto)</h3>
                 <p className="text-neutral-400 text-sm">
                   Places staggered buy and sell orders in a price grid. This strategy is designed for
                   choppy or sideways markets, aiming to capture profit on oscillations while keeping

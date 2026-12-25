@@ -1,4 +1,5 @@
-📌 TRADING STRATEGIES
+📌 TRADING STRATEGIES (Regime-Based)
+
 1. RSI Scalping
 Executes short-term scalps based on Relative Strength Index overbought/oversold levels.
 
@@ -17,20 +18,64 @@ Works especially well on trending assets.
 Very common in automated trading systems (e.g., Pionex, HaasBot, 3Commas).
 
 📌 SCANNER STRATEGIES
+(Used only by regime-based strategies)
+
 1. Top-10 Volume Scanner
 Finds coins with the highest 24h trading volume.
 
 2. Top-10 Movers Scanner
 Detects assets with the largest % change (up or down).
 
-3. New Listings Scanner
-Monitors exchanges for newly listed tokens with early momentum potential.
-
-4. Breakout Watchlist Scanner
+3. Breakout Watchlist Scanner
 Detects pairs approaching key support/resistance with increasing volume.
 
-# ===================================================================================================
+📌 EVENT-DRIVEN (isolated) STRATEGIES
 
+1. New Listing Momentum
+Event Type
+    First-ever spot listing on an exchange
+Market Characteristics
+    No historical structure
+    Violent price discovery
+    Extremely thin order books initially
+    High probability of slippage and halts
+What the bot trades
+    Only brand-new listings
+    First N minutes/hours after listing
+Non-Negotiable Constraints
+    Fixed, small position size
+    Mandatory hard stop
+    Mandatory max holding time
+    No indicator-based logic
+    Volume + price action only
+Who this is for
+    Advanced users
+    Explicitly speculative
+    Clearly labeled as such
+
+2. Listing Event Breakout
+Event Type
+    Secondary listing events:
+        New exchange listing
+        Major exchange pair added
+        Market expansion event (e.g., USDT pair added)
+Market Characteristics
+    Existing price history
+    Known volatility profile
+    Strong but structured momentum
+What the bot trades
+    Assets already trading elsewhere
+    Sudden liquidity/venue expansion events
+Compatible Logic
+    Breakout Momentum–style execution
+    Volume expansion confirmation
+    Tight stops, fast exits
+Scanner Input
+    Event detection + Breakout Watchlist logic
+
+# ===================================================================================================
+# OBSOLETE #
+# ======== #
 📌 1. Free Plan 
 Active bots: 1 
 Scanner strategies: 1 (Top-10 Volume Scanner) 

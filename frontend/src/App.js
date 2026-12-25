@@ -11,27 +11,37 @@ import LearnMorePage from '@/pages/LearnMorePage';
 import PlanComparisonPage from '@/pages/PlanComparisonPage';
 import ChangePlan from '@/pages/ChangePlan'
 import UpgradePage from '@/pages/UpgradePage';
+import TrialUpgradePage from '@/pages/TrialUpgradePage';
 import Dashboard from '@/pages/Dashboard';
 import BotCreate from '@/pages/BotCreate';
 import BotDetail from '@/pages/BotDetail';
 import APIKeys from '@/pages/APIKeys';
 import AdminDashboard from '@/pages/AdminDashboard';
+import TermsPage from '@/pages/TermsPage';
+import PrivacyPolicyPage from '@/pages/PrivacyPolicyPage';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import { AuthProvider } from '@/context/AuthContext';
+import Footer from '@/components/Footer';
+import CookieConsentBanner from '@/components/CookieConsentBanner';
+import ScrollToTop from '@/components/ScrollToTop';
 
 function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <ScrollToTop />
         <div className="App">
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
-          <Route path="/plans" element={<PlanComparisonPage />} />
+          <Route path="/plan-comparison" element={<PlanComparisonPage />} />
           <Route path="/change-plan" element={<ChangePlan />} />
           <Route path="/learn-more" element={<LearnMorePage />} />
           <Route path="/upgrade" element={<UpgradePage />} />
+          <Route path="/trial-upgrade" element={<ProtectedRoute><TrialUpgradePage /></ProtectedRoute>} />
+          <Route path="/terms" element={<TermsPage />} />
+          <Route path="/privacy" element={<PrivacyPolicyPage />} />
             <Route
               path="/dashboard"
               element={
@@ -45,6 +55,14 @@ function App() {
               element={
                 <ProtectedRoute>
                   <BotCreate />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/bots/:botId"
+              element={
+                <ProtectedRoute>
+                  <BotDetail />
                 </ProtectedRoute>
               }
             />
@@ -74,6 +92,8 @@ function App() {
             />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          <Footer />
+          <CookieConsentBanner />
           <Toaster position="top-right" theme="dark" />
         </div>
       </BrowserRouter>
