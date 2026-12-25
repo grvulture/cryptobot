@@ -1,0 +1,10 @@
+# Monthly commission invoicing for hybrid users.
+# Runs at 03:15 on the 1st day of every month (server local time).
+#
+# IMPORTANT:
+# - Ensure the backend is reachable from the cron host (CRON_BASE_URL).
+# - Use an ADMIN account for authentication.
+# - If you rotate JWT signing keys, prefer CRON_ADMIN_EMAIL/CRON_ADMIN_PASSWORD.
+#
+# Example:
+# 15 3 1 * * /usr/bin/env CRON_BASE_URL="https://cryptobot.axxis.top/api" CRON_ADMIN_EMAIL="admin@yourdomain" CRON_ADMIN_PASSWORD="<password>" /usr/bin/python3 /path/to/backend/scripts/commission_cron.py >> /var/log/crybo_commission_cron.log 2>&1

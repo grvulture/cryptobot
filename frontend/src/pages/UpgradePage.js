@@ -4,46 +4,29 @@ import { useAuth } from '@/context/AuthContext';
 import { CreditCard, Lock, User, ArrowRight } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import axios from 'axios';
-
-const PLAN_CONFIG = {
-  standard: {
-    label: 'Standard',
-    description: 'Run up to 3 bots with core scanners and strategies for growing accounts.',
-    prices: {
-      monthly: 49,
-      yearly: 490,
-    },
-  },
-  pro: {
-    label: 'Pro',
-    description: 'For active traders running up to 10 bots across multiple markets and pairs.',
-    prices: {
-      monthly: 149,
-      yearly: 1490,
-    },
-  },
-  elite: {
-    label: 'Elite Trader',
-    description: 'Serious capital, up to 50 bots, and all Crybo scanner and trading strategies unlocked.',
-    prices: {
-      monthly: 499,
-      yearly: 4990,
-    },
-  },
-};
+import { PLAN_DEFINITIONS, PLAN_KEYS, formatMoney, normalizePlanKey } from '@/lib/plans';
 
 const UpgradePage = () => {
   const { user } = useAuth();
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
 
-  const planKey = searchParams.get('plan') || 'standard';
+  const planKeyRaw = searchParams.get('plan') || PLAN_KEYS.STANDARD;
+  const planKey = normalizePlanKey(planKeyRaw);
   const currency = searchParams.get('currency') || 'usd';
   const intervalParam = searchParams.get('interval');
   const interval = intervalParam === 'yearly' ? 'yearly' : 'monthly';
 
-  const plan = PLAN_CONFIG[planKey] || PLAN_CONFIG.standard;
-  const price = plan.prices[interval];
+  const plan = PLAN_DEFINITIONS[planKey] || PLAN_DEFINITIONS[PLAN_KEYS.STANDARD];
+  const [pricingOption, setPricingOption] = React.useState('optionA');
+
+  const pricingModel = plan.pricing.model;
+  const selectedPricing = (() => {
+    if (pricingModel === 'commission_only') return { monthly: 0, yearly: 0, commissionPct: plan.pricing.commissionPct };
+    return pricingOption === 'optionB' ? plan.pricing.optionB : plan.pricing.optionA;
+  })();
+
+  const price = interval === 'yearly' ? selectedPricing.yearly : selectedPricing.monthly;
   const suffix = interval === 'yearly' ? '/yr' : '/mo';
 
   const handleCheckoutClick = async () => {
@@ -53,9 +36,12 @@ const UpgradePage = () => {
       const response = await axios.post(
         `${process.env.REACT_APP_BACKEND_URL}/api/subscription/create-checkout-session`,
         {
-          plan: planKey,      // "standard" | "pro" | "elite"
-          currency,           // USD | EUR
-          interval,           // "monthly" | "yearly"
+          plan: planKey,
+          currency,
+          interval,
+          pricing_model: pricingModel === 'commission_only'
+            ? 'hybrid'
+            : (pricingOption === 'optionB' ? 'hybrid' : 'flat'),
         },
         {
           withCredentials: true, // send auth cookies if you’re using them
@@ -82,9 +68,7 @@ const UpgradePage = () => {
       <main className="flex-1 px-4 py-10">
         <div className="max-w-4xl mx-auto">
           <div className="text-center mb-10">
-            <h1 className="text-3xl sm:text-4xl font-outfit font-bold mb-3">
-              Upgrade to {plan.label}
-            </h1>
+            <h1 className="text-3xl sm:text-4xl font-outfit font-bold mb-3">Upgrade to {plan.label}</h1>
             <p className="text-neutral-400">
               You&apos;re choosing the{' '}
               <span className="font-semibold">
@@ -99,16 +83,63 @@ const UpgradePage = () => {
             <div className="card">
               <h2 className="text-lg font-outfit font-semibold mb-1">{plan.label}</h2>
               <p className="text-neutral-400 text-sm mb-4">{plan.description}</p>
+
+              {plan.pricing.model === 'dual' && (
+                <div className="mb-4">
+                  <div className="text-xs text-neutral-500 mb-2">Choose pricing model</div>
+                  <div className="inline-flex items-center rounded-full bg-neutral-900/60 border border-neutral-800 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setPricingOption('optionA')}
+                      className={`px-3 py-2 rounded-full text-xs sm:text-sm font-medium transition ${
+                        pricingOption === 'optionA'
+                          ? 'bg-primary text-background'
+                          : 'text-neutral-400 hover:text-neutral-100'
+                      }`}
+                    >
+                      Flat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPricingOption('optionB')}
+                      className={`px-3 py-2 rounded-full text-xs sm:text-sm font-medium transition ${
+                        pricingOption === 'optionB'
+                          ? 'bg-primary text-background'
+                          : 'text-neutral-400 hover:text-neutral-100'
+                      }`}
+                    >
+                      Hybrid
+                    </button>
+                  </div>
+                  {pricingOption === 'optionB' && selectedPricing.commissionPct ? (
+                    <p className="text-xs text-neutral-500 mt-2">
+                      Hybrid pricing includes a lower subscription fee plus {selectedPricing.commissionPct}% commission on profits.
+                    </p>
+                  ) : null}
+                </div>
+              )}
+
               <div className="flex items-baseline gap-2 mb-2">
-                <span className="text-4xl font-outfit font-bold">
-                  {currency=='usd' ? '$' : '€'}{price}
-                  <span className="text-lg text-neutral-500">{suffix}</span>
-                </span>
+                {pricingModel === 'commission_only' ? (
+                  <span className="text-4xl font-outfit font-bold">
+                    Free
+                    <span className="text-sm text-neutral-500 ml-2">
+                      ({selectedPricing.commissionPct}% commission on profits)
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-4xl font-outfit font-bold">
+                    {formatMoney(price, currency === 'usd' ? 'USD' : 'EUR')}
+                    <span className="text-lg text-neutral-500">{suffix}</span>
+                  </span>
+                )}
               </div>
-              {interval === 'yearly' && (
-                <p className="text-xs text-primary mb-4">
-                  Billed yearly – 2 months free compared to paying monthly.
-                </p>
+              {pricingModel !== 'commission_only' && (
+                interval === 'yearly' ? (
+                  <p className="text-xs text-primary mb-4">Billed yearly – 2 months free (Save 17% annually).</p>
+                ) : (
+                  <p className="text-xs text-neutral-500 mb-4">Switch to yearly to save 17% (2 months free).</p>
+                )
               )}
               <p className="text-xs text-neutral-500 mb-6">
                 You can change or cancel your subscription at any time.
@@ -121,7 +152,11 @@ const UpgradePage = () => {
                 </div>
                 <div className="flex items-center gap-3">
                   <CreditCard size={18} className="text-primary" />
-                  <span>Secure card payments handled by Stripe.</span>
+                  <span>
+                    {pricingModel === 'commission_only'
+                      ? 'No recurring fee. You only pay commission on profits.'
+                      : 'Secure card payments handled by Stripe.'}
+                  </span>
                 </div>
                 <div className="flex items-center gap-3">
                   <Lock size={18} className="text-primary" />
@@ -131,32 +166,12 @@ const UpgradePage = () => {
 
               {/* Plan-specific limits and capabilities */}
               <div className="mt-6 border-t border-neutral-800 pt-4 text-sm text-neutral-300 space-y-2">
-                {planKey === 'standard' && (
-                  <>
-                    <p>• Up to 3 active bots.</p>
-                    <p>• 2 scanner strategies: Top-10 Volume, Top-10 Movers.</p>
-                    <p>• 2 trading strategies: RSI Scalping, Grid Trading.</p>
-                    <p>• Max allocation: $/€ 1,000.</p>
-                    <p>• Advanced support: basic support gateway plus email support.</p>
-                  </>
-                )}
-                {planKey === 'pro' && (
-                  <>
-                    <p>• Up to 10 active bots.</p>
-                    <p>• 3 scanner strategies: Top-10 Volume, Top-10 Movers, New Listings.</p>
-                    <p>• 3 trading strategies: RSI Scalping, Grid Trading, Bollinger Bands.</p>
-                    <p>• Max allocation: $/€ 10,000.</p>
-                    <p>• Priority support: Standard plan support plus chat with a support bot.</p>
-                  </>
-                )}
-                {planKey === 'elite' && (
-                  <>
-                    <p>• Up to 50 active bots.</p>
-                    <p>• All current scanner strategies included.</p>
-                    <p>• All current trading strategies included.</p>
-                    <p>• Max allocation: $/€ 100,000.</p>
-                    <p>• Dedicated 24/7 priority support with human agents when available.</p>
-                  </>
+                <p>• Up to {plan.limits.bots} active bots.</p>
+                <p>• {plan.limits.scanners.length} scanner strategies: {plan.limits.scanners.join(', ')}.</p>
+                <p>• {plan.limits.strategies.length} trading strategies: {plan.limits.strategies.join(', ')}.</p>
+                <p>• Max allocation: {formatMoney(plan.limits.maxAllocation, currency === 'usd' ? 'USD' : 'EUR')}.</p>
+                {planKey === PLAN_KEYS.PROFESSIONAL && (
+                  <p>• Badge tiers (Bronze / Silver / Gold) unlock advanced scanners and event-driven strategies.</p>
                 )}
               </div>
             </div>
@@ -182,8 +197,17 @@ const UpgradePage = () => {
                   can change this later if needed.
                 </li>
                 <li>
-                  <span className="font-semibold">Complete secure payment</span> via Stripe to
-                  activate your subscription.
+                  {pricingModel === 'commission_only' ? (
+                    <>
+                      <span className="font-semibold">Confirm and activate</span> your plan. You will only pay a
+                      commission on profitable performance.
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-semibold">Complete secure payment</span> via Stripe to
+                      activate your subscription.
+                    </>
+                  )}
                 </li>
               </ol>
 
@@ -193,7 +217,7 @@ const UpgradePage = () => {
                   onClick={handleCheckoutClick}
                   className="btn-primary w-full inline-flex items-center justify-center gap-2"
                 >
-                  Continue to Checkout
+                  {pricingModel === 'commission_only' ? 'Activate Plan' : 'Continue to Checkout'}
                   <ArrowRight size={18} />
                 </button>
               ) : (

@@ -8,9 +8,37 @@ class UserRole(str, Enum):
     ADMIN = "admin"
 
 class SubscriptionPlan(str, Enum):
+    """User tier (feature gates / limits).
+
+    Note: Older deployments stored "free" for the trial/starter tier.
+    We keep it for backwards compatibility.
+    """
+
     FREE = "free"
+
+    # Current product tiers
+    STARTER = "starter"
+    ENTRY = "entry"
+    PERFORMANCE_ONLY = "performance_only"
     STANDARD = "standard"
-    PRO = "pro"
+    PROFESSIONAL = "professional"
+    ELITE = "elite"
+
+class PricingModel(str, Enum):
+    """How the user pays for a tier.
+
+    - FLAT: fixed subscription price
+    - HYBRID: lower fixed price + commission on profits
+    """
+    FLAT = "flat"
+    HYBRID = "hybrid"
+
+    # Current product tiers (frontend)
+    STARTER = "starter"
+    ENTRY = "entry"
+    PERFORMANCE_ONLY = "performance_only"
+    STANDARD = "standard"
+    PROFESSIONAL = "professional"
     ELITE = "elite"
 
 class BotStatus(str, Enum):
@@ -25,12 +53,22 @@ class StrategyType(str, Enum):
     BOLLINGER_BANDS = "bollinger_bands"
     MA_CROSSOVER = "ma_crossover"
     BREAKOUT_MOMENTUM = "breakout_momentum"
+    ADAPTIVE_ORCHESTRATOR = "adaptive_orchestrator"
+    # Event-driven (isolated) strategies
+    NEW_LISTING_MOMENTUM = "new_listing_momentum"
+    LISTING_EVENT_BREAKOUT = "listing_event_breakout"
 
 class ScannerType(str, Enum):
+    AUTO = "auto"
     TOP_VOLUME = "top_volume"
     TOP_MOVERS = "top_movers"
+    # Deprecated (kept for backwards compatibility with existing bots)
     NEW_LISTINGS = "new_listings"
     BREAKOUT_WATCH = "breakout_watch"
+    RANGE_BOUND_LOW_TREND = "range_bound_low_trend"
+    VOLATILITY_CONTRACTION = "volatility_contraction"
+    # Event-driven scanner (locked when an event-driven strategy is selected)
+    EVENT_DETECTION = "event_detection"
 
 class User(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -38,8 +76,23 @@ class User(BaseModel):
     email: EmailStr
     hashed_password: str
     role: UserRole = UserRole.USER
-    subscription_plan: SubscriptionPlan = SubscriptionPlan.FREE
+    # Default new users to STARTER (commission-only free tier).
+    # FREE remains for backwards compatibility with older DB values.
+    subscription_plan: SubscriptionPlan = SubscriptionPlan.STARTER
     subscription_expires_at: Optional[datetime] = None
+    trial_used: bool = False
+    trial_started_at: Optional[datetime] = None
+    trial_ends_at: Optional[datetime] = None
+    stripe_customer_id: Optional[str] = None
+    stripe_subscription_id: Optional[str] = None
+    pricing_model: PricingModel = PricingModel.HYBRID
+    commission_rate: float = 0.15
+    commission_accrued: float = 0.0
+    commission_due: float = 0.0
+    commission_invoice_id: Optional[str] = None
+    commission_invoice_status: Optional[str] = None
+    commission_invoice_due_at: Optional[datetime] = None
+    commission_blocked: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     kucoin_api_key: Optional[str] = None
     kucoin_api_secret: Optional[str] = None
@@ -48,6 +101,7 @@ class User(BaseModel):
 class UserCreate(BaseModel):
     email: EmailStr
     password: str
+    pricing_model: Optional[PricingModel] = None
 
 class UserLogin(BaseModel):
     email: EmailStr
@@ -57,7 +111,15 @@ class UserResponse(BaseModel):
     email: EmailStr
     role: UserRole
     subscription_plan: SubscriptionPlan
+    pricing_model: PricingModel = PricingModel.HYBRID
+    commission_rate: float = 0.0
+    commission_due: float = 0.0
+    commission_invoice_due_at: Optional[datetime] = None
+    commission_blocked: bool = False
     subscription_expires_at: Optional[datetime] = None
+    trial_used: bool = False
+    trial_started_at: Optional[datetime] = None
+    trial_ends_at: Optional[datetime] = None
     created_at: datetime
     has_api_keys: bool = False
 
@@ -76,12 +138,17 @@ class RSIScalpingParams(BaseModel):
 
 class BotConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+    # Stable identifier used by the UI. This is the MongoDB _id serialized as a string.
+    id: Optional[str] = None
     
     user_email: EmailStr
     strategy: StrategyType
     scanner: ScannerType
     allocation_amount: float
     params: Dict[str, Any]
+    # Hash of the bot's effective configuration, used to prevent exact duplicates.
+    config_fingerprint: Optional[str] = None
     status: BotStatus = BotStatus.IDLE
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     started_at: Optional[datetime] = None
@@ -96,17 +163,22 @@ class BotConfig(BaseModel):
     error_message: Optional[str] = None
 
 class BotCreate(BaseModel):
+    # Optional convenience field: if the client sends risk_profile at the top-level,
+    # we still persist it under params.risk_profile.
+    risk_profile: Optional[str] = None
     strategy: StrategyType
     scanner: ScannerType
     allocation_amount: float
     params: Dict[str, Any]
 
 class BotResponse(BaseModel):
+    id: Optional[str] = None
     user_email: EmailStr
     strategy: StrategyType
     scanner: ScannerType
     allocation_amount: float
     params: Dict[str, Any]
+    config_fingerprint: Optional[str] = None
     status: BotStatus
     created_at: datetime
     started_at: Optional[datetime] = None
@@ -116,16 +188,19 @@ class BotResponse(BaseModel):
     total_trades: int
     winning_trades: int
     losing_trades: int
+    runtime_status: Optional[Dict[str, Any]] = None
+    last_status_at: Optional[datetime] = None
     current_position: Optional[Dict[str, Any]] = None
     has_sufficient_funds: Optional[bool] = None
     error_message: Optional[str] = None
 
 class TradeLog(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    
+
     bot_user_email: EmailStr
     bot_strategy: StrategyType
     bot_scanner: ScannerType
+    bot_pair: Optional[str] = None   # ✅ ADD THIS
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     action: str
     side: str

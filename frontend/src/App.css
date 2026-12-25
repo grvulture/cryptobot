@@ -85,7 +85,7 @@
 
 .btn-third {
     padding: 5px;
-    margin-left: 250px;
+    /*margin-left: 250px;*/
 }
 
 .font-26 {
@@ -121,4 +121,19 @@
 
 .margin-bottom-45 {
     margin-bottom: 45px;
+}
+
+.trial-info {
+    padding-top: 5px;
+    color: #22C55E;
+}
+
+.padding-10-20 {
+    padding: 10px 20px;
+}
+
+.no-overflow {
+  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: hidden;
 }

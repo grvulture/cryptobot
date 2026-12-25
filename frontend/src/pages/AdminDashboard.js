@@ -149,22 +149,30 @@ const AdminDashboard = () => {
           {activeTab === 'overview' && metrics && (
             <div className="space-y-4">
               <h3 className="text-lg font-semibold mb-3">Subscription Breakdown</h3>
-              <div className="grid grid-cols-4 gap-4">
+              <div className="grid grid-cols-6 gap-4">
                 <div className="p-4 bg-background-subtle rounded">
-                  <div className="text-neutral-400 text-sm">Free Plan</div>
-                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.free}</div>
+                  <div className="text-neutral-400 text-sm">Starter</div>
+                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.starter ?? metrics.user_breakdown.free ?? 0}</div>
                 </div>
                 <div className="p-4 bg-background-subtle rounded">
-                  <div className="text-neutral-400 text-sm">Standard Plan</div>
-                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.standard}</div>
+                  <div className="text-neutral-400 text-sm">Entry</div>
+                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.entry ?? 0}</div>
                 </div>
                 <div className="p-4 bg-background-subtle rounded">
-                  <div className="text-neutral-400 text-sm">Pro Plan</div>
-                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.pro}</div>
+                  <div className="text-neutral-400 text-sm">Performance-Only</div>
+                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.performance_only ?? metrics.user_breakdown.performance ?? 0}</div>
                 </div>
                 <div className="p-4 bg-background-subtle rounded">
-                  <div className="text-neutral-400 text-sm">Elite Plan</div>
-                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.elite}</div>
+                  <div className="text-neutral-400 text-sm">Standard</div>
+                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.standard ?? 0}</div>
+                </div>
+                <div className="p-4 bg-background-subtle rounded">
+                  <div className="text-neutral-400 text-sm">Professional</div>
+                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.professional ?? metrics.user_breakdown.pro ?? 0}</div>
+                </div>
+                <div className="p-4 bg-background-subtle rounded">
+                  <div className="text-neutral-400 text-sm">Elite</div>
+                  <div className="text-2xl font-mono font-bold">{metrics.user_breakdown.elite ?? 0}</div>
                 </div>
               </div>
             </div>
@@ -188,7 +196,7 @@ const AdminDashboard = () => {
                     <tr key={user.email} className="border-b border-neutral-800 hover:bg-background-subtle">
                       <td className="py-3 font-mono text-sm">{user.email}</td>
                       <td className="py-3">
-                        <span className={`px-2 py-1 rounded text-xs uppercase ${user.subscription_plan === 'pro' ? 'bg-primary text-background' : user.subscription_plan === 'standard' ? 'bg-secondary text-background' : 'bg-neutral-800'}`}>
+                        <span className={`px-2 py-1 rounded text-xs uppercase ${user.subscription_plan === 'professional' ? 'bg-primary text-background' : user.subscription_plan === 'standard' ? 'bg-secondary text-background' : 'bg-neutral-800'}`}> 
                           {user.subscription_plan}
                         </span>
                       </td>
@@ -202,9 +210,11 @@ const AdminDashboard = () => {
                           defaultValue=""
                         >
                           <option value="" disabled>Change Plan</option>
-                          <option value="free">Free</option>
+                          <option value="starter">Starter</option>
+                          <option value="entry">Entry</option>
+                          <option value="performance_only">Performance-Only</option>
                           <option value="standard">Standard</option>
-                          <option value="pro">Pro</option>
+                          <option value="professional">Professional</option>
                           <option value="elite">Elite</option>
                         </select>
                       </td>

@@ -2,11 +2,20 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import Navbar from '@/components/Navbar';
+import { PLAN_DEFINITIONS, PLAN_KEYS, formatMoney, normalizePlanKey } from '@/lib/plans';
 
 const PlanComparisonPage = () => {
   const { user } = useAuth();
+  const currentPlanKey = normalizePlanKey(user?.subscription_plan || 'starter');
 
-  const currentPlanKey = (user?.subscription_plan || 'free').toLowerCase();
+  const columns = [
+    PLAN_KEYS.STARTER,
+    PLAN_KEYS.ENTRY,
+    PLAN_KEYS.PERFORMANCE_ONLY,
+    PLAN_KEYS.STANDARD,
+    PLAN_KEYS.PROFESSIONAL,
+    PLAN_KEYS.ELITE,
+  ];
 
   const renderPlanButton = (planKey) => {
     if (!user) return null;
@@ -16,26 +25,42 @@ const PlanComparisonPage = () => {
     if (isCurrent) {
       return (
         <button
-          className="btn-secondary text-xs sm:text-sm cursor-default opacity-70"
+          className="btn-secondary text-xs sm:text-sm cursor-default opacity-70 padding-10-20"
           disabled
         >
-          Current Plan
+          Current
         </button>
       );
     }
 
-    // For now, we only route paid plan changes through the upgrade flow.
-    if (planKey === 'free') {
-      return null;
-    }
+    // Route paid plan changes through the upgrade flow.
 
     return (
       <Link
         to={`/upgrade?plan=${planKey}&interval=monthly`}
-        className="btn-primary text-xs sm:text-sm"
+        className="btn-primary text-xs sm:text-sm padding-10-20"
       >
-        Choose Plan
+        Choose
       </Link>
+    );
+  };
+
+  const renderPricingCell = (plan) => {
+    const p = plan.pricing;
+    if (p.model === 'commission_only') {
+      return (
+        <>
+          Free<br />
+          <span className="text-neutral-400 text-xs">{p.commissionPct}% on profits</span>
+        </>
+      );
+    }
+    return (
+      <>
+        <span className="text-neutral-200">{formatMoney(p.optionA.monthly, 'USD')}/mo</span>
+        <br />
+        <span className="text-neutral-400 text-xs">or {formatMoney(p.optionB.monthly, 'USD')}/mo + {p.optionB.commissionPct}%</span>
+      </>
     );
   };
 
@@ -47,136 +72,87 @@ const PlanComparisonPage = () => {
       <main className="flex-1 px-4 py-10">
         <div className="max-w-5xl mx-auto space-y-8">
           <section>
-            <h1 className="text-3xl sm:text-4xl font-outfit font-bold mb-3">
-              Plan Comparison
-            </h1>
+            <h1 className="text-3xl sm:text-4xl font-outfit font-bold mb-3">Plan Comparison</h1>
             <p className="text-neutral-400 max-w-3xl">
-              This table summarizes what is included in each Crybo Trader plan so you can quickly
-              match the right level to your number of bots, strategies, and support needs. All limits
-              are clearly defined to avoid surprises.
+              Compare plan limits and unlocked capabilities at a glance. Crybo Trader enforces guardrails
+              by design: capital limits, bot limits, and strategy/scanner availability are clear and predictable.
             </p>
           </section>
 
-          <section className="card overflow-x-auto">
+          <section className="card overflow-x-hidden">
             <table className="w-full text-sm text-left border-collapse">
               <thead>
                 <tr className="border-b border-neutral-800 text-neutral-400">
                   <th className="py-3 pr-4 font-normal">Feature</th>
-                  <th className="py-3 px-4 font-normal font-26 color-green">Free</th>
-                  <th className="py-3 px-4 font-normal font-26 color-green">Standard</th>
-                  <th className="py-3 px-4 font-normal font-26 color-green">Pro</th>
-                  <th className="py-3 pl-4 font-normal font-26 color-green">Elite Trader</th>
+                  {columns.map((key) => {
+                    const plan = PLAN_DEFINITIONS[key];
+                    const isHighlighted = key === PLAN_KEYS.PERFORMANCE_ONLY;
+                    return (
+                      <th
+                        key={key}
+                        className={`py-3 px-4 font-normal font-26 ${isHighlighted ? 'text-primary' : 'color-green'}`}
+                      >
+                        {plan.shortLabel}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody className="text-neutral-200">
                 <tr className="border-b border-neutral-900">
                   <td className="py-3 pr-4 align-top">Active bots</td>
-                  <td className="py-3 px-4 align-top">1</td>
-                  <td className="py-3 px-4 align-top">Up to 3</td>
-                  <td className="py-3 px-4 align-top">Up to 10</td>
-                  <td className="py-3 pl-4 align-top">Up to 50</td>
+                  {columns.map((key) => (
+                    <td key={key} className="py-3 px-4 align-top">{PLAN_DEFINITIONS[key].limits.bots}</td>
+                  ))}
                 </tr>
                 <tr className="border-b border-neutral-900">
                   <td className="py-3 pr-4 align-top">Scanner strategies</td>
-                  <td className="py-3 px-4 align-top">
-                    1<br />
-                    <span className="text-neutral-400 text-xs">
-                      Top-10 Volume Scanner
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 align-top">
-                    2<br />
-                    <span className="text-neutral-400 text-xs">
-                      Top-10 Volume, Top-10 Movers
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 align-top">
-                    3<br />
-                    <span className="text-neutral-400 text-xs">
-                      Standard plan scanners + New Listings Scanner
-                    </span>
-                  </td>
-                  <td className="py-3 pl-4 align-top">
-                    All current scanner strategies<br />
-                    <span className="text-neutral-400 text-xs">
-                      Includes Top-10 Volume, Top-10 Movers, New Listings, Breakout Watchlist, and any additional scanners we add.
-                    </span>
-                  </td>
+                  {columns.map((key) => {
+                    const scanners = PLAN_DEFINITIONS[key].limits.scanners;
+                    return (
+                      <td key={key} className="py-3 px-4 align-top">
+                        {scanners.length}
+                        <br />
+                        <span className="text-neutral-400 text-xs">{scanners.join(', ')}</span>
+                      </td>
+                    );
+                  })}
                 </tr>
                 <tr className="border-b border-neutral-900">
                   <td className="py-3 pr-4 align-top">Trading strategies</td>
-                  <td className="py-3 px-4 align-top">
-                    1<br />
-                    <span className="text-neutral-400 text-xs">RSI Scalping</span>
-                  </td>
-                  <td className="py-3 px-4 align-top">
-                    2<br />
-                    <span className="text-neutral-400 text-xs">
-                      RSI Scalping, Grid Trading
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 align-top">
-                    3<br />
-                    <span className="text-neutral-400 text-xs">
-                      Standard plan strategies + Bollinger Bands
-                    </span>
-                  </td>
-                  <td className="py-3 pl-4 align-top">
-                    All current trading strategies<br />
-                    <span className="text-neutral-400 text-xs">
-                      Includes RSI Scalping, Grid Trading, Bollinger Bands, MA Crossover, Breakout Momentum Strategy, and any future strategies we add.
-                    </span>
-                  </td>
+                  {columns.map((key) => {
+                    const strategies = PLAN_DEFINITIONS[key].limits.strategies;
+                    return (
+                      <td key={key} className="py-3 px-4 align-top">
+                        {strategies.length}
+                        <br />
+                        <span className="text-neutral-400 text-xs">{strategies.join(', ')}</span>
+                      </td>
+                    );
+                  })}
                 </tr>
                 <tr className="border-b border-neutral-900">
                   <td className="py-3 pr-4 align-top">Max allocation</td>
-                  <td className="py-3 px-4 align-top">$ / € 100</td>
-                  <td className="py-3 px-4 align-top">$ / € 1,000</td>
-                  <td className="py-3 px-4 align-top">$ / € 10,000</td>
-                  <td className="py-3 pl-4 align-top">$ / € 100,000</td>
+                  {columns.map((key) => (
+                    <td key={key} className="py-3 px-4 align-top">
+                      $ / € {PLAN_DEFINITIONS[key].limits.maxAllocation.toLocaleString()}
+                    </td>
+                  ))}
                 </tr>
-                <tr>
-                  <td className="py-3 pr-4 align-top">Support tier</td>
-                  <td className="py-3 px-4 align-top">
-                    Basic Support<br />
-                    <span className="text-neutral-400 text-xs">
-                      Support gateway with predefined questions and answers.
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 align-top">
-                    Advanced Support<br />
-                    <span className="text-neutral-400 text-xs">
-                      Free plan support plus email support.
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 align-top">
-                    Priority Support<br />
-                    <span className="text-neutral-400 text-xs">
-                      Standard plan support plus support chat with a bot.
-                    </span>
-                  </td>
-                  <td className="py-3 pl-4 align-top">
-                    Dedicated 24/7 priority support<br />
-                    <span className="text-neutral-400 text-xs">
-                      Pro plan support plus chat with human agents when available.
-                    </span>
-                  </td>
+                <tr className="border-b border-neutral-900">
+                  <td className="py-3 pr-4 align-top">Pricing model</td>
+                  {columns.map((key) => (
+                    <td key={key} className="py-3 px-4 align-top">{renderPricingCell(PLAN_DEFINITIONS[key])}</td>
+                  ))}
                 </tr>
                 {user && (
                   <tr className="border-t border-neutral-900">
                     <td className="py-4 pr-4 align-middle font-medium">Your plan</td>
-                    <td className="py-4 px-4 align-middle">
-                      {renderPlanButton('free')}
-                    </td>
-                    <td className="py-4 px-4 align-middle">
-                      {renderPlanButton('standard')}
-                    </td>
-                    <td className="py-4 px-4 align-middle">
-                      {renderPlanButton('pro')}
-                    </td>
-                    <td className="py-4 pl-4 align-middle">
-                      {renderPlanButton('elite')}
-                    </td>
+                    {columns.map((key) => (
+                      <td key={key} className="py-4 px-4 align-middle">
+                        {renderPlanButton(key)}
+                      </td>
+                    ))}
                   </tr>
                 )}
               </tbody>

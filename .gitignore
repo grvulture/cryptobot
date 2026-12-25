@@ -83,6 +83,3 @@ frontend/node_modules/.cache/default-development/1.pack
 # Environment files
 *.env
 *.env.*
-
-# Research-generated shadow data (local only)
-backend/research/data/
